@@ -1,0 +1,7 @@
+# Python 3.11 (tested). Also needs ffmpeg + ffprobe on PATH (sudo apt install ffmpeg).
+gradio>=6.3          # GUI (tested 6.3.0)
+numpy                # make_music.py
+opencv-python        # find_scene_pairs.py: reads frames
+pillow               # find_scene_pairs.py: frame grids
+aiohttp              # api/vlm_api.py
+# --tts in curate_clip.py runs tts.py in a separate conda env ("qwentts"); setup is at the top of tts.py
