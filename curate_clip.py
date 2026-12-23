@@ -49,6 +49,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from api.vlm_api import VLMAPI, LLMConfig  # noqa: E402
 from combine_highlights import FONT, esc, local_path, music_tracks, probe  # noqa: E402
+from prompts import PROMPT, FOCUS, HOOK_PROMPT, SCRIPT_PROMPT, BOX_PROMPT
+
 
 # CATEGORIES = ["driving", "gunfight", "aerial", "melee", "cutscene", "exploration", "talented", "action", "skill", "funny", "cute", "emotional", "talking", "scenery", "menu", "other"]
 CATEGORIES = ["action", "skill", "funny", "cute", "emotional", "talking", "scenery", "other"]
@@ -56,43 +58,13 @@ SKIP = {"cutscene", "menu", "other"}
 
 CAPTIONS = {"driving": "Driving 飙车场景", "gunfight": "Gunfights 激烈枪战", "aerial": "Aerial 航拍视角",
             "melee": "Melee 近身格斗", "cutscene": "Cutscenes 过场动画", "exploration": "Exploration 自由探索"}
-PROMPT = (
-    'The 4 frames (left to right, top to bottom) are a {win:g}-second moment from a video about "{title}".\n'
-    "First, give a one-sentence overview of what happens, then classify the moment into exactly one category: {cats}.\n"
-    "action = fast or intense movement, fights, chases or crashes; skill = an impressive performance, trick, goal or play; "
-    "funny = a joke, fail or silly behaviour; cute = adorable people or animals; "
-    "emotional = strong feelings such as joy, tears, anger or tension; talking = a speech, interview or conversation; "
-    "scenery = places, landscapes or calm views; other = titles, menus, adverts, black screens or anything else.\n"
-    "{focus}Then rate how much the moment would make someone stop scrolling and watch, from 1 (skip it) to 5 (must see). "
-    "Judge it against other videos of this kind, and use the full range.\n"
-    'Answer with JSON only, like {{"overview": "A puppy slides across the ice", "category": "funny", "excitement": 4}}'
-)
-FOCUS = 'The viewer especially wants to see: "{prompt}". Rate higher the better the moment matches that.\n'
-
-HOOK_PROMPT = (
-    'A short TikTok highlight video of the game "{title}" shows these moments, in order:\n{video_moments}\n'
-    "Write one on-screen hook for its first seconds that makes people keep watching: English, at most 8 words. "
-    "Respond with a highly generic and catchy hook text only. No emojis or hashtags."
-)
 
 TTS_PYTHON = os.environ.get("TTS_PYTHON", os.path.expanduser("~/anaconda3/envs/qwentts/bin/python"))   # see tts.py
 VOICES = {"Ryan": "English", "Aiden": "English", "Vivian": "English", "Serena": "Chinese", "Uncle_Fu": "Chinese",
           "Dylan": "Chinese", "Eric": "Chinese"}   # the voice also sets the script language; Dylan: Beijing, Eric: Sichuan accent
+
 HOOK_S = 2.5        # seconds the hook text stays on screen
 VOICE_DELAY = 0.3   # seconds from the start of a clip to its narration
-SCRIPT_PROMPT = (
-    'These are the clips of a short TikTok highlight video of the game "{title}". Each row is one clip: its number, then '
-    "4 frames in time order. Each clip lasts about {sec:.0f} seconds. The categories are: {cats}.\n"
-    "{focus}"
-    "1. opener: the number of the clip with the most striking action, to open the video.\n"
-    "2. hook: text for the opener that makes people keep watching, in {lang}, at most {hook_len}.\n"
-    "3. lines: spoken commentary in {lang} for about half of the other clips (the rest keep only the game sound). Each "
-    "line is at most {line_len}. Write what a friend would blurt out while watching, not a description of the picture: "
-    "contractions, short bursts, real reactions, and a different opening each time. Stay true to the frames; do not "
-    "invent names, features or results.\n"
-    "No emojis or hashtags. Answer with JSON only, like "
-    '{{"opener": 3, "hook": "...", "lines": [{{"clip": 1, "text": "..."}}]}}'
-)
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi")
 
 def save_plan():
@@ -151,14 +123,21 @@ def to_jpeg(img, quality=90):
 
 def cut_clip(args, picks, hook):
     inputs = [a for p in picks for a in ("-ss", str(p["t"]), "-t", str(args.window), "-i", p["file"])]
-    streams = "".join(f"[{i}:v][{i}:a]" for i in range(len(picks)))
-    graph, vout = f"{streams}concat=n={len(picks)}:v=1:a=1[v][a]", "[v]"
-    if args.crop:   # full picture over a blurred copy that fills 1080x1920
-        graph += (";[v]split[x][y];"
-                  "[x]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:2[bg];"
-                  "[y]scale=1080:1920:force_original_aspect_ratio=decrease[fg];"
-                  "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v916]")
-        vout = "[v916]"
+    graph = streams = ""
+    for i, p in enumerate(picks):
+        v = f"[{i}:v]"
+        if args.crop:
+            if p["cx"] is not None:   # crop around the subject; ffmpeg keeps it inside the frame
+                graph += f"{v}crop=ih*9/16:ih:iw*{p['cx']:.3f}-ow/2:0,scale=1080:1920,setsar=1[v{i}];"
+            else:                     # full picture over a blurred copy
+                graph += (f"{v}split[x{i}][y{i}];"
+                          f"[x{i}]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:2[bg{i}];"
+                          f"[y{i}]scale=1080:1920:force_original_aspect_ratio=decrease[fg{i}];"
+                          f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,setsar=1[v{i}];")
+            v = f"[v{i}]"
+        streams += f"{v}[{i}:a]"
+    graph += f"{streams}concat=n={len(picks)}:v=1:a=1[v][a]"
+    vout = "[v]"
 
     if hook:
         hook = hook.translate(str.maketrans("‘’“”", "''\"\""))
@@ -196,6 +175,28 @@ async def ask(api, model, prompt, concurrency, jpeg):
         return resp
     await asyncio.sleep(1)
     return None
+
+async def subject_cx(api, model, args, p):
+    """Subject centre as a fraction of the width (0-1), or None -> blurred background"""
+    cap = cv2.VideoCapture(p["file"])
+    cap.set(cv2.CAP_PROP_POS_MSEC, (p["t"] + args.window / 2) * 1000)
+    ok, f = cap.read()
+    cap.release()
+    if not ok:
+        return None
+    s = 1280 / max(f.shape[:2])
+    w, h = int(f.shape[1] * s), int(f.shape[0] * s)
+    img = Image.fromarray(cv2.cvtColor(cv2.resize(f, (w, h)), cv2.COLOR_BGR2RGB))
+    resp = await ask(api, model, BOX_PROMPT.format(w=w, h=h), args.concurrency, to_jpeg(img))
+    print(f"box @ {p['t']}s: {resp}")
+    try:
+        x1, _, x2, _ = json.loads(re.search(r"\{.*\}", resp, re.S)[0])["box"]
+        crop_w = h * 9 / 16
+        if w <= crop_w or x2 - x1 > 1.5 * crop_w:   # already vertical, or subject too wide
+            return None
+        return (x1 + x2) / 2 / w
+    except (TypeError, ValueError, KeyError):
+        return None
 
 async def main_async(args):
     os.makedirs(args.out_dir, exist_ok=True)
@@ -238,7 +239,7 @@ async def main_async(args):
     # picks = sorted((x for x in picks), key=lambda x: x["t"]) # sort chronologically
 
     if not picks:
-        print("No clips to join, skipping")
+        print("No clips to join, skipping. Check VPN")
         await api.close()
         return
 
@@ -248,6 +249,10 @@ async def main_async(args):
     else:
         hook = await api.get_response(HOOK_PROMPT.format(title=args.input_title, video_moments=video_moments), model_name=config.model)
     print(f"Hook: {hook}")
+
+    if args.crop:
+        for p in picks:
+            p["cx"] = await subject_cx(api, config.model, args, p)
 
     cut_clip(args, picks, hook)
 
