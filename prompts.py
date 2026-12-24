@@ -10,6 +10,16 @@ PROMPT = (
     'Answer with JSON only, like {{"overview": "A puppy slides across the ice", "category": "funny", "excitement": 4}}'
 )
 
+PROMPT_IMPT = (
+    'The 4 frames (left to right, top to bottom) are a {win:g}-second moment from a video about "{title}".\n'
+    "First, give a one-sentence overview of what happens, then classify the moment into exactly one category: {cats}.\n"
+    "{focus}Then give an importance score from 0.00 to 1.00 for how much this moment belongs in a highlight video:\n"
+    "0.0-0.2 = menus, black screens, nothing happening; 0.2-0.4 = ordinary filler; 0.4-0.6 = some interest; "
+    "0.6-0.8 = clearly exciting; 0.8-1.0 = one of the best & engaging moments of the whole video.\n"
+    "Use two decimals and the full range.\n"
+    'Answer with JSON only, like {{"overview": "A hero engages in close combat against enemies in the city", "category": "cute", "importance": 0.47}}'
+)
+
 FOCUS = 'The viewer especially wants to see: "{prompt}". Rate higher the better the moment matches that.\n'
 
 HOOK_PROMPT = (

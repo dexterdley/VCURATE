@@ -31,7 +31,6 @@ Optional styling (all off by default; without these flags the output is unchange
 plan.json records the picks, and the hook and narration if used.
 """
 import argparse
-import asyncio
 import io
 import json
 import math
@@ -43,17 +42,18 @@ import tempfile
 import textwrap
 import time
 from pathlib import Path
+import tqdm 
 
 import cv2
 from PIL import Image, ImageDraw, ImageFont
 
-from api.vlm_api import VLMAPI, LLMConfig  # noqa: E402
-from combine_highlights import FONT, esc, local_path, music_tracks, probe  # noqa: E402
-from prompts import PROMPT, FOCUS, HOOK_PROMPT, SCRIPT_PROMPT, BOX_PROMPT
+from combine_highlights import FONT, esc, local_path, music_tracks, probe
+from prompts import PROMPT, PROMPT_IMPT, FOCUS, HOOK_PROMPT, SCRIPT_PROMPT, BOX_PROMPT
 
+from utils.models import load_vlm, minicpm_extract_title_and_keywords, minicpm_inference
 
 # CATEGORIES = ["driving", "gunfight", "aerial", "melee", "cutscene", "exploration", "talented", "action", "skill", "funny", "cute", "emotional", "talking", "scenery", "menu", "other"]
-CATEGORIES = ["action", "skill", "funny", "cute", "emotional", "talking", "scenery", "other"]
+CATEGORIES = ["action", "exploration", "skill", "funny", "cute", "emotional", "talking", "scenery", "other"]
 SKIP = {"cutscene", "menu", "other"}
 
 CAPTIONS = {"driving": "Driving 飙车场景", "gunfight": "Gunfights 激烈枪战", "aerial": "Aerial 航拍视角",
@@ -168,15 +168,23 @@ def parse_json(text):
         return None
     return (overview, cat, min(5, max(1, exc)))
 
-async def ask(api, model, prompt, concurrency, jpeg):
-    async with asyncio.Semaphore(concurrency):
-        resp = await api.infer_vqa(prompt=prompt, image=jpeg, media_type="image/jpeg", model_name=model)
-    if resp and not resp.startswith("❌"):
-        return resp
-    await asyncio.sleep(1)
-    return None
+def parse_impt_json(text):
+    m = re.search(r"\{.*?\}", text or "", re.S)
+    try:
+        d = json.loads(m[0])
+        score = min(1.0, max(0.0, float(d["importance"])))
+        return str(d.get("overview", "")).strip().lower(), str(d.get("category", "")).strip().lower(), score
+    except (ValueError, TypeError, KeyError):
+        return None
 
-async def subject_cx(api, model, args, p):
+def ask(model, processor, prompt, img=None):
+    content = [img, prompt] if img is not None else [prompt]
+    return model.chat(image=None, msgs=[{"role": "user", "content": content}],
+                      tokenizer=processor.tokenizer, processor=processor,
+                      sampling=False, num_beams=1, repetition_penalty=1.0,
+                      max_new_tokens=128)
+
+def subject_cx(api, model, args, p):
     """Subject centre as a fraction of the width (0-1), or None -> blurred background"""
     cap = cv2.VideoCapture(p["file"])
     cap.set(cv2.CAP_PROP_POS_MSEC, (p["t"] + args.window / 2) * 1000)
@@ -187,7 +195,7 @@ async def subject_cx(api, model, args, p):
     s = 1280 / max(f.shape[:2])
     w, h = int(f.shape[1] * s), int(f.shape[0] * s)
     img = Image.fromarray(cv2.cvtColor(cv2.resize(f, (w, h)), cv2.COLOR_BGR2RGB))
-    resp = await ask(api, model, BOX_PROMPT.format(w=w, h=h), args.concurrency, to_jpeg(img))
+    resp = ask(api, model, BOX_PROMPT.format(w=w, h=h), args.concurrency, to_jpeg(img))
     print(f"box @ {p['t']}s: {resp}")
     try:
         x1, _, x2, _ = json.loads(re.search(r"\{.*\}", resp, re.S)[0])["box"]
@@ -198,15 +206,11 @@ async def subject_cx(api, model, args, p):
     except (TypeError, ValueError, KeyError):
         return None
 
-async def main_async(args):
+def process_video(args, model, processor):
     os.makedirs(args.out_dir, exist_ok=True)
-    config = LLMConfig(timeout=args.timeout)
-    if os.environ.get("YOUR_API_KEY"):
-        config.api_key = os.environ["YOUR_API_KEY"]
 
-    api = VLMAPI(config)    
     chunks = make_chunks(args.input_video, args.chunk_min)
-    prompt = PROMPT.format(win=args.window, title=args.input_title, cats=", ".join(CATEGORIES),
+    prompt = PROMPT_IMPT.format(win=args.window, title=args.input_title, cats=", ".join(CATEGORIES),
                            focus=FOCUS.format(prompt=args.prompt) if args.prompt else "")
 
     memory = []
@@ -221,47 +225,53 @@ async def main_async(args):
 
         for t in window_starts(start, end, args.window):
             frames = window_frames(cap, t, args.window, size)
+            if frames is None:
+               continue
             times.append(t)
-            grid_img = to_jpeg(make_grid(frames))
-            grids.append(grid_img)
+            grids.append(make_grid(frames))
         cap.release()
+        print(f"[{args.input_title}] Chunk {k}: Inferring the local model about {len(grids)} windows")
 
-        print(f"[{args.input_title}] chunk {k}: prompting the API about {len(grids)} windows")
-        responses = await asyncio.gather(*[ask(api, config.model, prompt, args.concurrency, g) for g in grids])
-        
+        responses = []
+        for img in tqdm.tqdm(grids):
+            y_out = ask(model, processor, prompt, img) # model response
+            responses.append(y_out)
+
         for t, response in zip(times, responses):
-            tag = parse_json(response)
-            memory.append({"file": path, "t": t, "overview": tag[0], "category": tag[1], "excitement": tag[2]})
+            tag = parse_impt_json(response)
+            # print(tag)
+            memory.append({"file": path, "t": t, "overview": tag[0], "category": tag[1], "importance": tag[2]})
 
-    sorted_memory = sorted((x for x in memory if x["excitement"] >= 4), key=lambda x: x["excitement"], reverse=True)
+    sorted_memory = sorted((x for x in memory if x["importance"] >= 0.75), key=lambda x: x["importance"], reverse=True)
     top_k = int(args.duration/args.window)
     picks = sorted_memory[:top_k]
     # picks = sorted((x for x in picks), key=lambda x: x["t"]) # sort chronologically
 
     if not picks:
-        print("No clips to join, skipping. Check VPN")
-        await api.close()
+        print("No clips to join, skipping. Check")
         return
 
     video_moments = "\n".join(f"{i}. {p['overview']}" for i, p in enumerate(picks, 1))
-    if args.hook != "auto":
-        hook = args.hook
-    else:
-        hook = await api.get_response(HOOK_PROMPT.format(title=args.input_title, video_moments=video_moments), model_name=config.model)
-    print(f"Hook: {hook}")
 
-    if args.crop:
-        for p in picks:
-            p["cx"] = await subject_cx(api, config.model, args, p)
+    hook = args.hook
+    if hook == "auto":
+        hook_prompt = HOOK_PROMPT.format(title=args.input_title, video_moments=video_moments)
+        hook = ask(model, processor, hook_prompt).strip('"')
+    print(f"Using Hook: {hook}")
+
+    #if args.crop:
+    #    for p in picks:
+    #        p["cx"] = await subject_cx(api, config.model, args, p)
 
     cut_clip(args, picks, hook)
 
-    await api.close()
     return None
 
 
 def build_parser():
     p = argparse.ArgumentParser(description="Find the best scenes in one video with a VLM and join them into a highlight video")
+    p.add_argument("--model_path", type=str, default="openbmb/MiniCPM-V-2_6-int4", help="Hugging Face repo ID")
+    p.add_argument("--model_type", type=str, default="minicpm", choices=["minicpm"])
     p.add_argument("--input_video", required=True, help="Input source video")
     p.add_argument("--input_title", default="Ananta")
     p.add_argument("--out_dir", required=True, help="Output final video goes here")
@@ -295,17 +305,17 @@ def main():
     is_dir = os.path.isdir(args.input_video)
     videos = sorted(os.path.join(src, f) for f in os.listdir(src) if f.lower().endswith(VIDEO_EXT)) if is_dir else [src]
 
+    # Load local model
+    vlm_vars = load_vlm(args.model_path, args.model_type, device="cuda", load_in_4bit=True)
+    model, tokenizer, processor, yes_id, no_id = vlm_vars
+
     for i, video in enumerate(videos, 1):
         args.input_video = video
         args.out_name = f"{Path(video).stem}_highlights.mp4"
-        
-        #if os.path.exists(os.path.join(args.out_dir, args.out_name)):
-        #    print("Video exists! Skipping..")
-        #    continue
-        
+
         print(f"=== {i}/{len(videos)}: {video}")
         t = time.time()
-        asyncio.run(main_async(args))
+        process_video(args, model, processor)
         print(f"Elapsed: {time.time() - t:.1f}s")
 
 if __name__ == "__main__":
