@@ -18,11 +18,14 @@ Big videos: --chunk_min splits a video into chunks and --chunks chooses which on
 each file is one chunk. Only one chunk's grids are in memory at a time.
 
 Usage:
-  python curate_clip.py --input_video "/mnt/e/VSLICE_youtube/naraka/sr9Gv_ZQ0rM.mp4" --input_title "Ananta" --out_dir ./outputs --duration 90 --prompt "high-speed action" --crop True
+  python curate_clip_api.py --input_video /mnt/e/VSLICE_youtube/gaming/edci7xFRVh0.mp4 --input_title "WhereWindsMeet" --out_dir ./outputs/gaming 
+  --duration 90 --prompt "Focus on the exciting sword fight battle " 
+  --hook "The boss fight is CRAZY!" 
+  --crop=True
 
 Optional styling (all off by default; without these flags the output is unchanged):
   --hook auto          the VLM picks the opening clip and writes a short hook, shown on it (or --hook "your text")
-  --tts True           the VLM writes narration, Qwen3-TTS speaks it (tts.py has the one-time setup);
+  --tts True           the VLM writes narration, Qwen3-TTS speaks it (utils/tts.py has the one-time setup);
                        --tts_voice and --tts_style ("calm, dry humour") change the delivery
   --bgm Voltaic        looped music: a name from music/ or any audio file; it gets quieter under the voice
   --reuse_plan True    skip tagging and render the clips in <out_dir>/plan.json again, e.g. to try another voice.
@@ -49,7 +52,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from api.vlm_api import VLMAPI, LLMConfig  # noqa: E402
 from combine_highlights import FONT, esc, local_path, music_tracks, probe  # noqa: E402
-from prompts import PROMPT, FOCUS, HOOK_PROMPT, SCRIPT_PROMPT, BOX_PROMPT
+from utils.prompts import PROMPT, FOCUS, HOOK_PROMPT, SCRIPT_PROMPT, BOX_PROMPT, VOICE_PROMPT
+from utils.tts import add_voice, VOICES
 
 
 # CATEGORIES = ["driving", "gunfight", "aerial", "melee", "cutscene", "exploration", "talented", "action", "skill", "funny", "cute", "emotional", "talking", "scenery", "menu", "other"]
@@ -59,12 +63,7 @@ SKIP = {"cutscene", "menu", "other"}
 CAPTIONS = {"driving": "Driving 飙车场景", "gunfight": "Gunfights 激烈枪战", "aerial": "Aerial 航拍视角",
             "melee": "Melee 近身格斗", "cutscene": "Cutscenes 过场动画", "exploration": "Exploration 自由探索"}
 
-TTS_PYTHON = os.environ.get("TTS_PYTHON", os.path.expanduser("~/anaconda3/envs/qwentts/bin/python"))   # see tts.py
-VOICES = {"Ryan": "English", "Aiden": "English", "Vivian": "English", "Serena": "Chinese", "Uncle_Fu": "Chinese",
-          "Dylan": "Chinese", "Eric": "Chinese"}   # the voice also sets the script language; Dylan: Beijing, Eric: Sichuan accent
-
 HOOK_S = 2.5        # seconds the hook text stays on screen
-VOICE_DELAY = 0.3   # seconds from the start of a clip to its narration
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".webm", ".avi")
 
 def save_plan():
@@ -142,9 +141,8 @@ def cut_clip(args, picks, hook):
     if hook:
         hook = hook.translate(str.maketrans("‘’“”", "''\"\""))
         for i, line in enumerate(textwrap.wrap(hook, 20)):   # one drawtext per line keeps every line centred
-            txt = os.path.join(args.out_dir, f"hook_{i}.txt")
-            Path(txt).write_text(line, encoding="utf-8")
-            graph += (f";{vout}drawtext=fontfile='{esc(FONT)}':textfile='{esc(txt)}':expansion=none:"
+            text = line.replace("\\", "").replace(":", "\\:").replace("'", "'\\\\\\''")
+            graph += (f";{vout}drawtext=fontfile='{esc(FONT)}':text='{text}':expansion=none:"
                       f"fontsize='min(w,h)/14':fontcolor=white:borderw=5:bordercolor=black:"
                       f"x=(w-text_w)/2:y='h*0.14+{i}*min(w,h)/11':enable='lt(t,{HOOK_S})'[hook{i}]")
             vout = f"[hook{i}]"
@@ -231,6 +229,11 @@ async def main_async(args):
         
         for t, response in zip(times, responses):
             tag = parse_json(response)
+            
+            if tag is None:
+                print(f"Bad reply at {t}s: {response}")
+                continue
+
             memory.append({"file": path, "t": t, "overview": tag[0], "category": tag[1], "excitement": tag[2]})
 
     sorted_memory = sorted((x for x in memory if x["excitement"] >= 4), key=lambda x: x["excitement"], reverse=True)
@@ -244,17 +247,31 @@ async def main_async(args):
         return
 
     video_moments = "\n".join(f"{i}. {p['overview']}" for i, p in enumerate(picks, 1))
-    if args.hook != "auto":
-        hook = args.hook
-    else:
-        hook = await api.get_response(HOOK_PROMPT.format(title=args.input_title, video_moments=video_moments), model_name=config.model)
-    print(f"Hook: {hook}")
+    
+    hook = args.hook
+    if hook == "auto":
+        hook_prompt = HOOK_PROMPT.format(title=args.input_title, video_moments=video_moments)
+        hook = ask(model, processor, hook_prompt).strip('"')
+    print(f"Using Hook: {hook}")
 
     if args.crop:
         for p in picks:
             p["cx"] = await subject_cx(api, config.model, args, p)
 
+    with open(os.path.join(args.out_dir, Path(args.out_name).stem + ".json"), "w", encoding="utf-8") as f:
+        json.dump({"hook": hook, "window": args.window, "picks": picks}, f, ensure_ascii=False, indent=2)
+
     cut_clip(args, picks, hook)
+
+    if args.tts:
+        voice_response = await api.get_response(VOICE_PROMPT.format(title=args.input_title, video_moments=video_moments,
+                                      lang=VOICES[args.tts_voice], words=int(args.window * 1.8)), model_name=config.model)
+        found = json.loads(re.search(r"\{.*\}", voice_response, re.S)[0])["lines"]
+        lines = {int(x["clip"]) - 1: x["text"] for x in found if 1 <= int(x["clip"]) <= len(picks)}
+        # import pdb; pdb.set_trace()
+        if lines:
+            print(f"Narration: {lines}")
+            add_voice(args, lines)
 
     await api.close()
     return None
@@ -274,7 +291,7 @@ def build_parser():
     p.add_argument("--clip_len", type=float, default=6, help="Seconds per clip; with --duration, the target used to choose the number of clips")
     p.add_argument("--crop", type=lambda x: x.lower() == "true", default=False, help="9:16 aspect ratio (1080x1920) with a blurred background")
     p.add_argument("--hook", default="auto", help='Opening text: "auto" = the VLM picks the opening clip and writes it, or your own text')
-    p.add_argument("--tts", type=lambda x: x.lower() == "true", default=False, help="Spoken narration written by the VLM (setup: tts.py)")
+    p.add_argument("--tts", type=lambda x: x.lower() == "true", default=False, help="Spoken narration written by the VLM (setup: utils/tts.py)")
     p.add_argument("--tts_voice", default="Ryan", choices=VOICES, help="Ryan, Aiden: English; the others speak Chinese and get a Chinese script")
     p.add_argument("--tts_style", default="Excited young gaming streamer reacting live to a wild moment, fast, natural and playful, not like an announcer",
                    help="How to speak, in plain words")
@@ -290,6 +307,7 @@ def build_parser():
 def main():
     args = build_parser().parse_args()
     args.out_dir = local_path(args.out_dir)
+    os.makedirs(args.out_dir, exist_ok=True)
     
     src = args.input_video
     is_dir = os.path.isdir(args.input_video)

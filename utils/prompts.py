@@ -47,3 +47,10 @@ BOX_PROMPT = (
     "(include the opponent in a fight). Ignore the HUD, minimap and subtitles. "
     'Answer with JSON only, in absolute pixels: {{"box": [x1, y1, x2, y2]}}, or {{"box": null}} if there is none.'
 )
+
+VOICE_PROMPT = (
+    'These are the clips of a short highlight video about "{title}", in order:\n{video_moments}\n'
+    "Write spoken commentary in {lang} for about half of them, at most {words} words per line. Write what a top streamer "
+    "would exclaim out while watching, not a description. Stay true to the clips. No emojis.\n"
+    'Answer with JSON only, like {{"lines": [{{"clip": 1, "text": "..."}}]}}'
+)

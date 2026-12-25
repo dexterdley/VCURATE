@@ -10,7 +10,7 @@ A Vision-Language Model selects the best short clips from the source video and r
 |  `find_scene_pairs.py` | Finds matching scenes in two videos (e.g. two games) and makes a side-by-side comparison video. |
 |  `combine_highlights.py` | Web GUI for comparison videos: automatic pairing with the VLM, or drag-and-drop clips by hand. |
 |  `make_music.py` | Generates royalty-free music loops into `music/`. |
-|  `tts.py` | Qwen3-TTS voice-over worker used by `curate_clip.py --tts True`. |
+|  `utils/tts.py` | Qwen3-TTS voice-over worker used by `curate_clip.py --tts True`. |
 |  `run.sh` | Example batch run. |
 
 ## ⚙️ Setup
@@ -29,7 +29,7 @@ export YOUR_API_KEY=...
 
 As a backup, we provide MiniCPM as the clip finder. **[TBD]**
 
-The voice-over (`--tts True`) runs in its own conda environment; the one-time setup is at the top of `tts.py`.
+The voice-over (`--tts True`) runs in its own conda environment; the one-time setup is at the top of `utils/tts.py`.
 
 ## ▶️ Usage
 
