@@ -26,7 +26,9 @@ import tempfile
 import numpy as np
 import textwrap
 
-TTS_PYTHON = os.environ.get("TTS_PYTHON", os.path.expanduser("~/anaconda3/envs/qwentts/bin/python"))
+TTS_PYTHON = os.environ.get("TTS_PYTHON", sys.executable)
+# TTS_PYTHON = os.environ.get("TTS_PYTHON", os.path.expanduser("~/anaconda3/envs/qwentts/bin/python"))
+
 VOICES = {"Ryan": "English", "Aiden": "English", "Vivian": "English", "Serena": "Chinese", "Uncle_Fu": "Chinese",
           "Dylan": "Chinese", "Eric": "Chinese"}   # the voice also sets the script language; Dylan: Beijing, Eric: Sichuan accent
 VOICE_DELAY = 0.3   # seconds from the start of a clip to its narration

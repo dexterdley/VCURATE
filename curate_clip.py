@@ -56,7 +56,8 @@ from utils.prompts import PROMPT, PROMPT_IMPT, FOCUS, HOOK_PROMPT, SCRIPT_PROMPT
 
 CATEGORIES = ["action", "exploration", "skill", "funny", "cute", "emotional", "talking", "scenery", "other"]
 
-TTS_PYTHON = os.environ.get("TTS_PYTHON", os.path.expanduser("~/anaconda3/envs/qwentts/bin/python"))   # see utils/tts.py
+# TTS_PYTHON = os.environ.get("TTS_PYTHON", os.path.expanduser("~/anaconda3/envs/qwentts/bin/python"))
+TTS_PYTHON = os.environ.get("TTS_PYTHON", sys.executable)   # see utils/tts.py
 VOICES = {"Ryan": "English", "Aiden": "English", "Vivian": "English", "Serena": "Chinese", "Uncle_Fu": "Chinese",
           "Dylan": "Chinese", "Eric": "Chinese"}   # the voice also sets the script language; Dylan: Beijing, Eric: Sichuan accent
 
